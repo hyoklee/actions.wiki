@@ -1,6 +1,6 @@
-Welcome to the actions wiki!
+Welcome!
 
 # FAQ
 
-* `container:` works only Linux.
+* `container:` works only on Linux.
 * Solaris prepare fails if you install the existing packages only.
