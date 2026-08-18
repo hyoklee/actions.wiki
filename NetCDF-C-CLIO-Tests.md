@@ -10,7 +10,7 @@ run yet says so rather than borrowing another platform's numbers.
 
 | platform | last run | baseline | clio_vfd | clio_vol | report |
 | --- | --- | --- | --- | --- | --- |
-| Linux (ubuntu-latest) | 2026-08-18 03:37 UTC · run [1](https://github.com/hyoklee/actions/actions/runs/32091028683) | :white_check_mark: 215/215 passed | :x: 9 failed of 215 | :x: 47 failed of 91 :hourglass: | [details](NetCDF-C-CLIO-Tests-Linux) | <!-- row:linux -->
+| Linux (ubuntu-latest) | 2026-08-18 15:03 UTC · run [2](https://github.com/hyoklee/actions/actions/runs/32143557872) | :white_check_mark: 215/215 passed | :x: 9 failed of 215 | :x: 48 failed of 96 :hourglass: | [details](NetCDF-C-CLIO-Tests-Linux) | <!-- row:linux -->
 | macOS (macos-latest) | not run yet | — | — | — | [details](NetCDF-C-CLIO-Tests-macOS) | <!-- row:macos -->
 | Windows (windows-latest) | not run yet | — | — | — | [details](NetCDF-C-CLIO-Tests-Windows) | <!-- row:windows -->
 
