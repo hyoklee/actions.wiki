@@ -19,6 +19,18 @@ Runner: `macos-latest`. All three variants use the **same** netCDF-C and HDF5 bu
 | `clio_vol` | `HDF5_VOL_CONNECTOR=clio` | ran | 215 | 211 | 4 | 0 | 0 | 45m55s |
 
 
+> **All five of the regressions below have been root-caused and fixed.** See
+> [Why the five macOS CLIO regressions time out — and the fixes](NetCDF-C-CLIO-Tests-macOS-Fixes).
+> None was a hang; each was a blocking runtime round trip per netCDF operation
+> that no result depended on. With the patches applied locally, all three
+> variants pass 215/215. Upstream: clio-core issues
+> [#1054](https://github.com/iowarp/clio-core/issues/1054),
+> [#1055](https://github.com/iowarp/clio-core/issues/1055),
+> [#1056](https://github.com/iowarp/clio-core/issues/1056); PRs
+> [#1057](https://github.com/iowarp/clio-core/pull/1057),
+> [#1058](https://github.com/iowarp/clio-core/pull/1058). This page is regenerated
+> by the workflow and will keep showing the failures until those land.
+
 ## Tests that pass on the baseline but fail under CLIO
 
 ### `clio_vfd` — 1 regression(s)

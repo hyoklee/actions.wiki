@@ -1,0 +1,244 @@
+# Why the five macOS CLIO regressions time out — and the fixes
+
+Root-cause analysis for the five rows under "Tests that pass on the baseline but
+fail under CLIO" on [NetCDF-C CLIO Tests — macOS](NetCDF-C-CLIO-Tests-macOS),
+reproduced and fixed locally on an Intel Mac (macOS 12.7.6, 4 cores) against the
+same three trees `.github/workflows/nc4-clio-test-mac.yml` builds.
+
+## In one sentence
+
+Not one of the five is a hang or a wrong answer. Every one is the same
+arithmetic: a test that issues tens of thousands of small netCDF operations,
+multiplied by a per-operation **blocking round trip to the `clio_run` runtime
+that cannot change the result** — and in each case the CLIO tier that round trip
+serves cannot be used by that workload at all.
+
+## Results
+
+Per-test wall clock. "before" is clio-core `dev` as published; "after" is the
+same tree with the three patches below. Every "before" figure is a kill at the
+cap, not a completion — CI uses `ctest --timeout 1200`, and the local before-run
+capped at 600 s once the shape was established.
+
+| variant | test | stock HDF5 | before | after |
+| --- | --- | ---: | ---: | ---: |
+| `clio_vfd` | `nc_test4_tst_files4` | 21.9 s | killed at cap | **21 s** |
+| `clio_vol` | `nc_test4_tst_files4` | 21.9 s | killed at cap | **24 s** |
+| `clio_vol` | `nc_perf_tst_files3` | 24.5 s | killed at cap | **148 s** |
+| `clio_vol` | `nc_perf_tst_bm_rando` | 73.2 s | killed at cap | **28 s** |
+| `clio_vol` | `nc_test` | 13 s | killed at cap | **922 s** |
+
+`nc_test` passes, but with only a 1.3× margin against the 1200 s limit, and that
+margin is not another defect — it is the tier doing genuine work on a workload it
+cannot help. Run with `CLIO_VOL_CACHE=0`, so the connector is a pure
+pass-through, the same test takes about 25 s; the remaining ~900 s is one
+`PutBlob` per whole-variable write and a `GetBlobSize` plus a `GetBlob` per whole
+read, on datasets of a few elements each, across 136 variables. There is no size
+floor below which the connector declines to stage, so a four-byte dataset costs a
+round trip to save four bytes. Whether there should be one is an
+admission-policy question for clio-core rather than something to patch from
+here; it is recorded in the issue. (`CLIO_VOL_ADMIT=read-miss` is not an escape
+— it was still running after 10 minutes when I stopped it.)
+
+The clearest single number is a loop of read-only `H5Fopen`/`H5Fclose` on a
+one-dataset file — the inner loop of `tst_files4`, isolated so the per-open cost
+can be read directly instead of inferred:
+
+| variant | per open/close cycle, before | after |
+| --- | ---: | ---: |
+| stock HDF5 (sec2 / native VOL) | 0.073 ms | 0.076 ms |
+| `clio_vfd` | 18.370 ms | **0.129 ms** |
+| `clio_vol` | 60.542 ms | **0.091 ms** |
+
+At 60.5 ms a cycle, `tst_files4`'s 32768 cycles cost 1983 s on their own — which
+is why the 1200 s per-test limit was never survivable, and why raising the limit
+would have been the wrong answer.
+
+And the whole suite, same build, one `clio_run` per variant, `ctest -j4
+--timeout 1200` — the check that the fixes cost nothing elsewhere:
+
+| variant | published macOS run | with the fixes | wall clock |
+| --- | --- | --- | ---: |
+| `baseline` | 215/215 passed | 215/215 passed | 156 s |
+| `clio_vfd` | 1 failed of 215 | **215/215 passed** | 618 s |
+| `clio_vol` | 4 failed of 215 | **215/215 passed** | 1106 s |
+
+Nothing regressed, both CLIO variants now pass everything the stock stack does,
+and `clio_vol`'s wall clock drops from 45m55s to 18m26s.
+
+## The three defects
+
+All three are in clio-core; netCDF-C and HDF5 needed no patches.
+
+### 1. The VOL re-asks the runtime whether an empty tier is empty
+
+`context-transfer-engine/adapter/hdf5_vol/clio_vol.cc`
+
+`clio_dataset_write` sends every write that is not a whole-dataset, independent,
+type-matching, non-collective transfer down the native branch and then calls
+`clio_invalidate_dataset` — a blocking `AsyncDelBlob(...).Wait()` on
+`<dataset>/chunk_0`. A selection read enters `clio_serve_selection`, whose first
+act is `clio_cache_populated` — a blocking `AsyncGetBlobSize(...).Wait()` on the
+same blob.
+
+Every netCDF `nc_put_vara_*` **is** a hyperslab write, so every write takes the
+invalidating branch, and after the first one the blob is already gone: each later
+call is a round trip that deletes nothing and returns `DelBlob`'s "blob not
+found". Every read then hit-tests the image those writes just destroyed and
+misses. The tier is structurally unusable for a hyperslab workload — a partial
+write invalidates the whole-dataset linear image the tier would have to serve
+from — and the workload pays a round trip per transfer for it anyway.
+
+`tst_files3` issues 7680 `nc_put_vara_float` per dump and dumps several times.
+`bm_rando` writes 1000 records and then reads 10000 at random. `nc_test` drives
+136 variables over five formats.
+
+**Fix:** memoize the one fact the handle established. `image_known_absent` is set
+by a successful invalidation or by a hit test that came back empty, and cleared
+the instant a `chunk_0` put is submitted; while it holds, both RPCs are skipped.
+It records what this process did rather than guessing about the tier — the first
+look at a freshly opened dataset still asks the runtime. The whole-read hit test
+now goes through `clio_cache_populated` too, so both read paths share one notion
+of whether the tier holds an image.
+
+### 2. The VOL resolves the CTE tag inside every `H5Fopen`
+
+Same file, `clio_make_file`. Every open resolved the file's CTE tag and verified
+its coherence stamp — `GetOrCreateTag`, then the stamp's `GetBlobSize` and
+`GetBlob`, plus a `DelTag` and a second `GetOrCreateTag` when the stamp does not
+match — and every close answered with a stamp `PutBlob`. Four to six blocking
+round trips per open/close cycle.
+
+Nothing needs any of it until something reaches for a blob, and netCDF-4's
+`nc_open` never does: it reads groups, dimensions, variable definitions and
+attribute values, and issues no `H5Dread`. `tst_files4` opens and closes one file
+32768 times — roughly 130k round trips of bookkeeping for a tier the loop never
+touches.
+
+**Fix:** bind the tag in a new `clio_file_bind_tag`, called from
+`clio_cache_usable` — the single door every tier access already goes through, so
+no caller can reach a blob with an unbound tag and none can forget to bind one.
+One attempt per open, with failure latched so it is not retried per transfer.
+Two places then have to know a tag may not exist: `clio_invalidate_dataset`
+returns early rather than binding one (binding there would put the whole cost
+back on the first hyperslab write of every file), and `clio_file_close` skips the
+coherence stamp — the stamp licenses a tag's contents, and there are none. If
+such a file *was* modified, the stamp left by whichever open last wrote one no
+longer matches it, so the next open drops the tag and fails closed: the same
+answer, without a round trip per close. `CLIO_REQUIRE_RUNTIME` keeps the eager
+bind, because its contract is that a file which cannot use the tier fails to
+*open* rather than degrading quietly.
+
+### 3. The VFD attaches a cache handle to read-only opens
+
+`context-transfer-engine/adapter/vfd/H5FDclio.cc`, `H5FD__clio_open`
+
+The driver opens a CTE cache handle whenever the FAPL asks for the tier, without
+consulting `flags`. Such a handle can never be used on a read-only file:
+`H5FD__clio_do_read` goes to the authoritative descriptor unconditionally (the
+tier is, in the driver's own words, "populated on write, not yet served on
+reads"), and `H5FD__clio_do_write` — the only writer — cannot run without
+`H5F_ACC_RDWR`. The handle is opened, never touched, and closed.
+
+That is two blocking client round trips per cycle (`OpenFd`'s `AsyncOpen`,
+`CloseFd`'s `AsyncClose`), and the open one is serviced by `Runtime::Open`, which
+for an open without `O_CREAT` awaits a `TagQuery` and then a `GetTagSize` inside
+the runtime. `tst_files4`'s 32768 read-only cycles come to ~66k client round
+trips for a tier no byte is ever read from.
+
+**Fix:** turn the cache off for a read-only open, decided before the
+`H5FD__clio_cache_available()` probe so such an open also skips the runtime
+attach and its retry timeout. Every tier operation in the driver is already
+guarded by `H5FD__clio_cache_live(file->fd)`, false when no handle was opened, so
+nothing else changes. Writable opens are unaffected.
+
+## Issues and pull requests
+
+| defect | issue | pull request |
+| --- | --- | --- |
+| VOL: a blocking round trip per hyperslab transfer | [iowarp/clio-core#1054](https://github.com/iowarp/clio-core/issues/1054) | [#1057](https://github.com/iowarp/clio-core/pull/1057) |
+| VOL: tag + coherence stamp resolved in every `H5Fopen` | [iowarp/clio-core#1055](https://github.com/iowarp/clio-core/issues/1055) | [#1057](https://github.com/iowarp/clio-core/pull/1057) |
+| VFD: cache handle attached to read-only opens | [iowarp/clio-core#1056](https://github.com/iowarp/clio-core/issues/1056) | [#1058](https://github.com/iowarp/clio-core/pull/1058) |
+
+Branches on the fork:
+[`fix/clio-vol-runtime-round-trips`](https://github.com/hyoklee/core/tree/fix/clio-vol-runtime-round-trips)
+and
+[`fix/clio-vfd-readonly-cache-handle`](https://github.com/hyoklee/core/tree/fix/clio-vfd-readonly-cache-handle).
+
+netCDF-C and HDF5 needed no patches, so no PRs were opened against those forks.
+
+## Reproducing on a developer Mac
+
+The workflow gets clio-core's dependency set from the conda env
+`CI/ci-deps.sh` builds. On a machine without that env, three things have to be
+pointed somewhere else — none of them a clio-core defect, all of them easy to
+trip over:
+
+* **`<coroutine>`.** `context-runtime/include/clio_runtime/task.h` needs it and
+  Apple clang 14 — the newest Xcode macOS 12 accepts — does not have it. Build
+  with Homebrew LLVM (`CC=/usr/local/opt/llvm/bin/clang`,
+  `CXX=/usr/local/opt/llvm/bin/clang++`). HDF5 and netCDF-C are C, so no process
+  ends up with two libc++ images.
+* **libc++ header order.** Homebrew's libc++ 22 refuses to build when a
+  `-isystem` directory shadows its own `stddef.h`. CMake adds one whenever a
+  dependency resolves into the macOS SDK, so point zlib, curl and expat at
+  Homebrew (`-DZLIB_INCLUDE_DIR=/usr/local/opt/zlib/include`,
+  `-DCURL_INCLUDE_DIR=/usr/local/opt/curl/include`,
+  `-DEXPAT_INCLUDE_DIR=/usr/local/opt/expat/include`, plus the matching
+  `_LIBRARY` variables).
+* **An unrelated active conda env.** Its `lib` reaches the link line through
+  pkg-config, and a 2021-vintage `libc++.dylib` there loses the iostream
+  vtables. Build outside it.
+
+With that in place the workflow's own driver does the rest:
+
+```
+bash .github/scripts/nc4_clio_test.sh \
+  --hdf5-src ~/hdf5 --netcdf-src ~/netcdf-c --clio-src ~/clio-core \
+  --work-dir ~/nc4-clio-work --results-dir ~/nc4-clio-results
+```
+
+Two more caveats, and the second one cost an hour:
+
+* The driver only appends its `nc_perf` test-order patch to a checkout it cloned
+  itself, so `nc_perf_run_bm_test1`/`test2`/`elena` can race
+  `nc_perf_tst_create_files` under `ctest -j`. Append the `DEPENDS` block from
+  `apply_nc_perf_test_order` in the driver by hand, or the failures it causes
+  will look like CLIO regressions.
+* **Do not put a conda prefix on `CMAKE_PREFIX_PATH` for the netCDF-C
+  configure.** netCDF-C finds blosc and bz2 in `$CONDA_PREFIX/include` and adds
+  that whole directory to its *global* `-I` list, ahead of HDF5's own `-isystem`
+  entry. If the same directory holds an `hdf5.h` — a conda base env very likely
+  does — then every test that includes `<hdf5.h>` directly compiles against
+  *that* version and links the one under test. All of `h5_test`, plus
+  `nc_test4_tst_h_transient_types`, `tst_interops_dims` and
+  `tst_virtual_datasets`, then abort inside `H5check_version` with
+  `Headers are 1.12.1, library is 2.3.0`. That is 19 baseline failures, none of
+  them real, and they look exactly like a broken build of HDF5. Configure with
+  `-DCMAKE_PREFIX_PATH=<hdf5-install>` and `-DENABLE_BLOSC=OFF -DENABLE_BZ2=OFF`.
+
+The second one is worth flagging for the workflow itself: `nc4-clio-test-mac.yml`
+exports `CMAKE_PREFIX_PATH="${CONDA_PREFIX}:..."` before calling the driver,
+because clio-core's dependencies live in that env — and the driver's ABI gate
+(`check_links_our_hdf5`) verifies that the clio *plugins* resolve the HDF5 under
+test, but nothing checks that netCDF-C's own tests **compiled** against the HDF5
+they link. The published macOS baseline is 215/215, so the `iowarp` env evidently
+does not ship a competing `hdf5.h` today; if it ever does, the failure will
+present as a large block of aborting baseline tests rather than as a
+configuration problem.
+
+## What was *not* wrong
+
+Worth recording, because each was a plausible first guess:
+
+* **Not a deadlock.** Every failing test was making forward progress the whole
+  time; the CI logs end after `ClientInit` only because the tests print nothing
+  during their inner loops.
+* **Not a correctness bug.** All five now run to completion and report success —
+  `nc_test` ends on `*** Total number of failures: 0`.
+* **Not a netCDF-C or HDF5 defect.** `tst_files4`'s 32768-iteration open/close
+  loop is a legitimate stress test of HDF5 file-identifier handling, and it is
+  the adapters' job to be fast enough for it.
+* **Not something a bigger `--test-timeout` would fix.** At the measured
+  per-open cost the VOL needed ~1983 s for `tst_files4` alone, and the cost
+  scales with the workload, not the clock.
