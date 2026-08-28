@@ -165,7 +165,24 @@ Branches on the fork:
 and
 [`fix/clio-vfd-readonly-cache-handle`](https://github.com/hyoklee/core/tree/fix/clio-vfd-readonly-cache-handle).
 
-netCDF-C and HDF5 needed no patches, so no PRs were opened against those forks.
+HDF5 needed no patches. netCDF-C needed none for these five failures either, but
+one unrelated defect turned up while running the suite and has been sent
+upstream:
+
+| defect | issue | pull request |
+| --- | --- | --- |
+| `nc_perf`: CMake does not order the shell tests after `tst_create_files` | [Unidata/netcdf-c#3443](https://github.com/Unidata/netcdf-c/issues/3443) | [#3444](https://github.com/Unidata/netcdf-c/pull/3444) |
+
+That is the bug `apply_nc_perf_test_order` in `.github/scripts/nc4_clio_test.sh`
+has been working around. `Makefile.am` declares the four orderings explicitly
+(`run_bm_test1.log: tst_create_files.log` and friends); `nc_perf/CMakeLists.txt`
+declares none, so `ctest -j` starts the readers alongside the writer. On a build
+tree without the files already present, `run_bm_elena` and `run_bm_test2` fail
+outright; with them present — the usual state of a developer's tree or a CI
+cache — the readers silently read torn data instead, because `bm_file` returns
+the netCDF error without printing anything. If [#3444](https://github.com/Unidata/netcdf-c/pull/3444)
+lands, the driver's workaround becomes a self-announcing no-op and can be
+dropped.
 
 ## Reproducing on a developer Mac
 
@@ -203,8 +220,9 @@ Two more caveats, and the second one cost an hour:
 * The driver only appends its `nc_perf` test-order patch to a checkout it cloned
   itself, so `nc_perf_run_bm_test1`/`test2`/`elena` can race
   `nc_perf_tst_create_files` under `ctest -j`. Append the `DEPENDS` block from
-  `apply_nc_perf_test_order` in the driver by hand, or the failures it causes
-  will look like CLIO regressions.
+  `apply_nc_perf_test_order` in the driver by hand, or take
+  [Unidata/netcdf-c#3444](https://github.com/Unidata/netcdf-c/pull/3444) — the
+  failures it causes otherwise look like CLIO regressions.
 * **Do not put a conda prefix on `CMAKE_PREFIX_PATH` for the netCDF-C
   configure.** netCDF-C finds blosc and bz2 in `$CONDA_PREFIX/include` and adds
   that whole directory to its *global* `-I` list, ahead of HDF5's own `-isystem`
