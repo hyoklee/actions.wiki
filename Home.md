@@ -19,3 +19,9 @@ HDF5, the clio-core HDF5 VFD, and the clio-core HDF5 VOL connector.
 — root cause of every macOS failure (a blocking runtime round trip per netCDF
 operation that no result depends on), the three clio-core patches, and the
 before/after numbers: all three variants go to 215/215.
+
+[Why every Windows failure happens — and the fixes](NetCDF-C-CLIO-Tests-Windows-Fixes)
+— root cause of all 35 Windows failures: `nc_perf` does not compile with MSVC
+(11 tests lost in every variant, baseline included), and clio-core commits
+544 MB of paging file per client process before writing a byte. Patches for
+netCDF-C, clio-core and HDF5, and the one defect left open.
