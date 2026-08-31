@@ -154,11 +154,38 @@ nothing else changes. Writable opens are unaffected.
 
 ## Issues and pull requests
 
-| defect | issue | pull request |
-| --- | --- | --- |
-| VOL: a blocking round trip per hyperslab transfer | [iowarp/clio-core#1054](https://github.com/iowarp/clio-core/issues/1054) | [#1057](https://github.com/iowarp/clio-core/pull/1057) |
-| VOL: tag + coherence stamp resolved in every `H5Fopen` | [iowarp/clio-core#1055](https://github.com/iowarp/clio-core/issues/1055) | [#1057](https://github.com/iowarp/clio-core/pull/1057) |
-| VFD: cache handle attached to read-only opens | [iowarp/clio-core#1056](https://github.com/iowarp/clio-core/issues/1056) | [#1058](https://github.com/iowarp/clio-core/pull/1058) |
+| defect | issue | pull request | status |
+| --- | --- | --- | --- |
+| VOL: a blocking round trip per hyperslab transfer | [iowarp/clio-core#1054](https://github.com/iowarp/clio-core/issues/1054) | [#1057](https://github.com/iowarp/clio-core/pull/1057) | **merged** 2026-08-29 |
+| VOL: tag + coherence stamp resolved in every `H5Fopen` | [iowarp/clio-core#1055](https://github.com/iowarp/clio-core/issues/1055) | [#1057](https://github.com/iowarp/clio-core/pull/1057) | **merged** 2026-08-29 |
+| VFD: cache handle attached to read-only opens | [iowarp/clio-core#1056](https://github.com/iowarp/clio-core/issues/1056) | [#1058](https://github.com/iowarp/clio-core/pull/1058) | open |
+
+### Where that leaves the matrix
+
+Run #14 (2026-08-31) shows the merge taking effect and the gap that remains:
+
+| variant | run #10 (before) | run #14 (with #1057) | with #1058 applied locally |
+| --- | --- | --- | --- |
+| `baseline` | 215/215 · 1m19s | 215/215 · 1m09s | 215/215 |
+| `clio_vfd` | 1 failed · 28m31s | 1 failed · 25m01s | **215/215 · 616 s** |
+| `clio_vol` | 4 failed · 45m55s | **215/215 · 18m03s** | — |
+
+The one test still failing, `nc_test4_tst_files4` under `clio_vfd`, is exactly
+what [#1058](https://github.com/iowarp/clio-core/pull/1058) fixes. Re-verified
+on 2026-08-31 against the precise commits run #14 tested — HDF5 `904ef116924`,
+netCDF-C `61e3662f5`, clio-core `523004c9`:
+
+| `nc_test4_tst_files4` | result |
+| --- | ---: |
+| baseline | 20 s, passes |
+| `clio_vfd`, `dev` as-is | killed at 1200 s |
+| `clio_vfd`, `dev` + #1058 | **20 s, passes** |
+
+The patch needed no changes to apply to the newer `dev`. Note that the HDF5
+commit in that run carries `Do not push an error when a driver has no info
+block`, which changes `H5Pget_driver_info` — called directly in
+`H5FD__clio_open` — and it makes no difference here either way: the timeout is
+the cache-handle attach, not the FAPL lookup.
 
 Branches on the fork:
 [`fix/clio-vol-runtime-round-trips`](https://github.com/hyoklee/core/tree/fix/clio-vol-runtime-round-trips)
