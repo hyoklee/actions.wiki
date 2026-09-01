@@ -6,6 +6,13 @@ Root-cause analysis for all 35 failures on
 Windows 11 with MSVC 19.x (Visual Studio 18) against the same three trees
 `.github/workflows/nc4-clio-test-win.yml` builds.
 
+A second round, added below at [The eleven tests Windows never ran](#the-eleven-tests-windows-never-ran),
+covers a different problem: after those 35 failures were fixed the Windows run
+was green at **204 of 204** while Linux and macOS were green at **215 of 215**.
+Eleven tests were never registered on Windows at all, so nothing in the ctest
+output said they were missing. They all run now, and the 215 test *names* match
+Linux exactly.
+
 ## In one sentence
 
 Two defects account for 34 of the 35 rows, and neither is a CLIO correctness
@@ -327,6 +334,268 @@ tells anyone debugging a VFD that something went wrong when nothing did.
 **Fix:** drop the wrapper `HGOTO_ERROR` and assign the result. The two genuine
 failures still report themselves from inside `H5P_peek_driver_info()`.
 
+## The eleven tests Windows never ran
+
+Every defect above is about a test that ran and failed. This one is about tests
+that were never registered, which is a harder thing to notice: once `nc_perf`
+built, the Windows page read **204 passed, 0 failed, 0 skipped of 204** and the
+Linux and macOS pages read **215 of 215**. A green run on a suite five percent
+smaller looks exactly like a green run.
+
+Diffing the two platforms' JUnit output names the eleven:
+
+| test | gate in the source | what was actually in the way |
+| --- | --- | --- |
+| `ncdump_test_unicode_directory` | `if(NOT ISMINGW)` | `ISMINGW` is a false positive under MSVC |
+| `ncdump_test_unicode_path` | `if(NOT ISMINGW)` | same |
+| `ncdump_tst_output` | `if(NOT MSVC AND NOT MINGW)` | pre-VS2015 exponent padding |
+| `ncdump_tst_nccopy3` | `if(NOT MSVC AND NOT MINGW)` | same |
+| `ncdump_tst_netcdf4` | `if(NOT MSVC AND NOT MINGW)` | same |
+| `nc_test4_tst_camrun` | `IF(NOT WIN32)` | unguarded `<unistd.h>`, then `fclose(NULL)` |
+| `nc_test4_tst_interops5` | `IF(NOT WIN32)` | two variable-length arrays |
+| `nc_test_tst_utf8_validate` | `IF(NOT WIN32)` | invalid-UTF-8 test data as raw source bytes |
+| `unit_test_tst_nclist` | `IF(NOT WIN32)` | internal symbols not exported from the DLL |
+| `unit_test_tst_nc4internal` | `IF(NOT WIN32)` | same |
+| `nc_test_run_mmap` | `IF(BUILD_MMAP)` | `NETCDF_ENABLE_MMAP` forced off on WIN32 |
+
+Ten of the eleven are an `IF(NOT WIN32)` or `IF(NOT MSVC)` in some
+`CMakeLists.txt`, and the comments beside them describe the state of Visual
+Studio in 2017-2019. Two of the gates are simply wrong today, three name a real
+obstacle that took one line to remove, and two name a genuine design question.
+They are worth separating.
+
+### 6. `ISMINGW` is true for an MSVC build started from Git Bash
+
+`CMakeLists.txt` derives the platform from `uname -s`:
+
+```cmake
+find_program(UNAME NAMES uname)
+if(UNAME)
+  getuname(osname -s)
+  ...
+if(osname MATCHES "MINGW.*" OR osname MATCHES "MSYS.*")
+  set(ISMINGW yes)
+  set(MINGW yes)
+endif()
+```
+
+`uname -s` under Git for Windows answers `MINGW64_NT-10.0-22621`. That is a fact
+about the shell, not about the compiler — and `nc4-clio-test-win.yml` runs its
+build step with `shell: bash`, so every CI configure this suite has ever done
+took that branch. A CI-shaped `CMakeCache.txt` says so outright:
+
+```
+BUILDNAME:STRING=MINGW64_NT-10.0-22621-3.3.6-bec3d608-341.x86_64-x86_64
+```
+
+Setting CMake's own `MINGW` from the same test makes the mistake spread:
+anything written `if(NOT MINGW)` in any subdirectory drops out too, silently.
+The visible casualties are the two ncdump unicode tests.
+
+**Fix:** `if(NOT MSVC AND (osname MATCHES ...))`. Trust the toolchain, not the
+shell that started it.
+
+Two lines in the `if(MSVC)` block just below have never done anything either:
+
+```cmake
+if(MSVC)
+  set(GLOBAL PROPERTY USE_FOLDERS ON)              # sets a variable named GLOBAL
+  target_compile_options(netcdf PRIVATE "/utf-8")  # `netcdf` is created ~1300 lines later
+endif()
+```
+
+`liblib/` creates the `netcdf` target long after this point in the file, so
+`/utf-8` had never been applied to anything. The first line sets a variable
+called `GLOBAL` rather than the `USE_FOLDERS` property.
+
+### 7. `ncgen` cannot create a file the ANSI code page cannot spell
+
+This is what makes the two unicode tests worth *running* rather than merely
+registering. The moment they exist, they fail:
+
+```
+$ ncgen -3 -b -o "tst_utf8_海.nc" ref_tst_utf8.cdl
+ncgen: Invalid argument
+	(ncgen/genbin.c:genbin_netcdf:61)
+```
+
+`NCPATHDEBUG=1` shows the name is already gone before any netCDF-C code sees it:
+
+```
+>>> NCpathcvt: inparsed=Path{kind=6 drive='0' path=|tst_utf8_?.nc|}
+```
+
+Git Bash starts the child with a UTF-16 command line. The UCRT transcodes that
+into `argv` through the process's ANSI code page **before `main()` runs**, and a
+character the code page cannot represent becomes a literal `?` — an illegal
+character in a Windows file name, hence `EINVAL`. No amount of work inside
+`NCpathcvt()` can recover a byte that was replaced before the call.
+
+netCDF-C already anticipates the fix. `libdispatch/dpathmgr.c` carries
+`#ifdef WINUTF8 … if(acp == CP_UTF8)` fast paths on every entry point, waiting
+for a `GetACP()` that returns UTF-8.
+
+**Fix:** an application manifest declaring `activeCodePage UTF-8`, merged into
+the manifest the linker already embeds:
+
+```cmake
+set(CMAKE_EXE_LINKER_FLAGS
+    "${CMAKE_EXE_LINKER_FLAGS} /MANIFEST:EMBED /MANIFESTINPUT:${NC_UTF8_MANIFEST}")
+```
+
+`argv`, the ANSI CRT file calls and `GetACP()` all become UTF-8; no target needs
+individual wiring and no `mt.exe` step is added. Windows 10 1903 or later, and
+older systems ignore the setting and behave exactly as before.
+
+Two details cost time and are worth recording:
+
+* The manifest is XML, so a `--` inside an XML comment makes `mt.exe` reject the
+  whole file with `c1010070: Failed to load and parse the manifest` — which it
+  then reports as `LNK1327: failure during running mt.exe` on **every**
+  executable in the tree, and not as anything to do with the file you just
+  wrote.
+* The fix is verifiable without a rebuild. Embed the manifest into a copy of the
+  existing `ncgen.exe` with
+  `mt.exe -manifest utf8.manifest -outputresource:ncgen_utf8.exe;1` and run it;
+  the CJK-named file appears.
+
+### 8. The three ncdump exclusions are eight years stale
+
+```cmake
+if(NOT MSVC AND NOT MINGW)
+  add_sh_test(ncdump tst_output)
+  add_sh_test(ncdump tst_nccopy3)
+  # Known failure on MSVC; the number of 0's padding
+  # is different, but the result is actually correct.
+  if(USE_HDF5)
+    add_sh_test(ncdump tst_netcdf4)
+  endif()
+endif()
+```
+
+The comment is accurate about the cause: the pre-VS2015 C runtime padded
+`printf` exponents to three digits (`1e+009` where C99 wants `1e+09`), so the
+`.cdl` comparisons failed on formatting alone. The UCRT has been C99-conformant
+since VS2015. Run the three scripts by hand against a current MSVC build and all
+three exit 0 with no diff.
+
+**Fix:** delete the gate. That is the whole change for three of the eleven.
+
+### 9. Three ordinary portability bugs, and a fourth copy of a known one
+
+* `nc_test4/tst_camrun.c` includes `<unistd.h>` unguarded, for nothing but
+  `getpid()`.
+* `nc_test4/tst_interops5.c` sizes `short amat[nrowCur][ncolCur]` from `hsize_t`
+  variables — variable-length arrays, which MSVC does not implement. Both bounds
+  are compile-time constants in fact, so naming them as macros removes the VLA
+  without changing a byte of behaviour.
+* `nc_test/tst_utf8_validate.c` carries its cases as raw bytes, and most of
+  those cases are *deliberately invalid* UTF-8. A compiler that transcodes
+  string literals from a source character set cannot carry them through: MSVC
+  rejects the file under `/utf-8` (`C2001: newline in constant`, because an
+  invalid lead byte swallows the closing quote) and silently rewrites the bytes
+  through the ANSI code page without it — which would have been the worse
+  outcome, because the test would then have passed while asserting things about
+  data it was no longer testing. Rewriting all 648 high bytes as three-digit
+  octal escapes makes the file pure ASCII and byte-identical on every compiler.
+  Octal escapes are fixed length, so a following digit cannot extend them; `\x`
+  escapes are greedy and would not have been safe here.
+
+And one that only appeared once `tst_camrun` ran: its `get_mem_used2()` calls
+`fclose(pf)` **outside** the `if (pf)` branch — `fclose(NULL)` on any platform
+without `/proc`, which has always included macOS. The Microsoft runtime
+fail-fasts on it, so the test died with `0xC0000409` before printing a line.
+This is the fourth copy of the identical bug; the other three were fixed in
+`nc_perf/tst_files2.c`, `tst_files3.c` and `tst_mem.c` in the round above.
+
+### 10. The two unit tests need internal symbols out of the DLL
+
+`unit_test/CMakeLists.txt` is explicit about why these were excluded:
+
+> Currently (August 21, 2019): Some tests will not work with Visual Studio. The
+> unit tests are for internal netCDF functions, so we don't want to make them
+> external, which would be required to run on Windows.
+
+That is a correct statement of the trade, and the trade is smaller than it
+sounds. `tst_nclist` and `tst_nc4internal` between them reach 23 symbols: the
+`NC` list and `free_NC`/`new_NC` in `nc.h`, sixteen `nc4_*` entry points in
+`nc4internal.h`, and the `NC3_dispatch_table` pointer in `ncdispatch.h`. On
+Linux and macOS all 23 already leave the shared object, because default
+visibility exports everything; only Windows needs the declaration to say so.
+`EXTERNL` expands to plain `extern` off Windows, and all three headers are
+internal — nothing installed changes.
+
+`NC3_dispatch_table` is the interesting one: it is a *data* symbol, and a plain
+`extern` data reference cannot be fixed up through an import library at all, so
+that declaration in particular has to carry `dllimport`.
+
+The alternative is `WINDOWS_EXPORT_ALL_SYMBOLS` on the `netcdf` target — the
+exact Windows analogue of what Linux does by default, and it needs no header
+edits. But it exports everything rather than 23 things, and it draws `LNK4197`
+for every symbol that already carries an explicit `dllexport`. 23 `EXTERNL`s is
+the smaller change and says what it means.
+
+### 11. `mmap` on Windows, and three bugs in `mmapio.c`
+
+`NETCDF_ENABLE_MMAP` was `cmake_dependent_option(… ON "NOT WIN32" OFF)`, so
+`libsrc/mmapio.c` was never compiled on Windows and `nc_test/run_mmap.sh` was
+the one test in the suite Windows was missing outright rather than excluding by
+name.
+
+The port is smaller than "implement mmap on Windows" suggests, because
+`mmapio.c` uses very little of it: an anonymous private mapping, a file-backed
+`MAP_SHARED` mapping, and `munmap`. No `mprotect`, no `msync` — `MAP_SHARED`
+writes are coherent with the file on Windows as they are on POSIX — and no
+partial unmapping. A 115-line `libsrc/ncwinmmap.h` supplies that slice over
+`CreateFileMapping`/`MapViewOfFile`.
+
+One design note: the anonymous case goes through a section object too, rather
+than `VirtualAlloc`, so that a single `UnmapViewOfFile` releases either kind and
+`munmap()` does not have to remember which it was. The section handle is closed
+as soon as the view exists, because the view holds its own reference.
+
+That is the same `CreateFileMapping(INVALID_HANDLE_VALUE, …)` that
+[defect 2](#2-windows-shared-memory-is-fully-committed-against-the-paging-file)
+indicts in clio-core, and the difference is worth stating so the two are not
+confused: there the sections are 544 MB each and are never written, here the
+mapping *is* the file's data and is a few pages. Fully committing memory you are
+about to fill is what an anonymous mapping means.
+
+Making the file compile turned up three bugs in it, none Windows-specific. All
+three bite on any platform without glibc's `mremap()`, which includes macOS:
+
+* `mmapio_pad_length()` grows the region with
+  `mmap(NULL, newsize, mmapio->mapfd >= 0 ? (PROT_READ|PROT_WRITE) : (PROT_READ), MAP_SHARED, mmapio->mapfd, 0)`.
+  `mapfd` is `-1` for a non-persist (diskless) file, so that asks for a shared
+  mapping of file descriptor −1, read-only, to hold a file that is about to be
+  written.
+* The same function extends the backing file with
+  `write(mmapio->mapfd, "", mmapio->alloc)` — `alloc` bytes read out of a
+  one-byte string literal. One byte at `newsize-1` is what extends a file, and
+  one byte is what the create path had always written.
+* Failure is tested as `== NULL`, and no `mmap()` returns NULL; `MAP_FAILED` is
+  `(void*)-1`. The non-persist create path does not test at all — it stores into
+  `memory[0]` "to test writing of the mmap'd memory", which on a failed mapping
+  is a dereference of −1.
+
+### The result
+
+Same machine, same HDF5 and clio-core builds, netCDF-C configured exactly as
+`nc4-clio-test-win.yml` configures it, `ctest -j4 --timeout 1200`:
+
+| | before | after |
+| --- | ---: | ---: |
+| tests registered | 204 | **215** |
+| passed | 204 | **215** |
+| failed | 0 | **0** |
+
+215 is not merely the same *count* as Linux and macOS. Diffing the two JUnit
+files in both directions, the sets of 215 test names are identical.
+
+Under the CLIO variants the same 215 register and run. `clio_vfd` came back
+214/215 on this local run, the one failure being `ncdump_tst_nccopy5` aborting
+in ZeroMQ at `epoll.cpp:73` — [defect 4](#4-two-zeromq-failures-one-of-them-still-open),
+still open, and present with and without any of these patches.
 ## Issues and pull requests
 
 | defect | issue | pull request |
@@ -337,9 +606,11 @@ failures still report themselves from inside `H5P_peek_driver_info()`.
 | clio-core: client aborts in ZeroMQ `epoll_ctl` with `EBADF` | [iowarp/clio-core#1064](https://github.com/iowarp/clio-core/issues/1064) | *open — not root-caused* |
 | clio-core: the runtime's client pool never releases a connection | [iowarp/clio-core#1065](https://github.com/iowarp/clio-core/issues/1065) | *open — needs a lifetime change first* |
 | HDF5: `H5Pget_driver_info()` pushes an error on a documented normal return | [HDFGroup/hdf5#6651](https://github.com/HDFGroup/hdf5/issues/6651) | [#6652](https://github.com/HDFGroup/hdf5/pull/6652) |
+| netCDF-C: Windows registers 204 of the 215 tests Linux and macOS run | *issues are disabled on `hyoklee/netcdf-c`; the statement is in the PR body* | [hyoklee/netcdf-c#1](https://github.com/hyoklee/netcdf-c/pull/1) |
 
 Branches on the forks:
 [`hyoklee/netcdf-c:fix/nc-perf-msvc-portability`](https://github.com/hyoklee/netcdf-c/tree/fix/nc-perf-msvc-portability),
+[`hyoklee/netcdf-c:fix/windows-test-parity`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity),
 [`hyoklee/core:fix/win-shm-commit-charge`](https://github.com/hyoklee/core/tree/fix/win-shm-commit-charge),
 [`hyoklee/hdf5:fix/pget-driver-info-spurious-error`](https://github.com/hyoklee/hdf5/tree/fix/pget-driver-info-spurious-error).
 
