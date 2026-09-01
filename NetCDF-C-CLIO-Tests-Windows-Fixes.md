@@ -596,21 +596,30 @@ Under the CLIO variants the same 215 register and run. `clio_vfd` came back
 214/215 on this local run, the one failure being `ncdump_tst_nccopy5` aborting
 in ZeroMQ at `epoll.cpp:73` — [defect 4](#4-two-zeromq-failures-one-of-them-still-open),
 still open, and present with and without any of these patches.
+
+The same seven commits were also measured against **pure `Unidata/netcdf-c`
+main** — not the fork — to keep the two rounds separable, since `nc_perf` is
+not upstream. There the run is 215 registered, 202 passed, 13 failed, and every
+one of the 13 is in `nc_perf/`: all eleven newly registered tests pass, and
+nothing outside `nc_perf` fails. That is the evidence behind
+[Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449).
+
 ## Issues and pull requests
 
 | defect | issue | pull request |
 | --- | --- | --- |
-| netCDF-C: `nc_perf` does not build with MSVC | [Unidata/netcdf-c#3445](https://github.com/Unidata/netcdf-c/issues/3445) | [#3446](https://github.com/Unidata/netcdf-c/pull/3446) |
+| netCDF-C: `nc_perf` does not build with MSVC | Unidata/netcdf-c#3445 — *deleted upstream* | [Unidata/netcdf-c#3446](https://github.com/Unidata/netcdf-c/pull/3446) — **closed 2026-08-30 by WardF without merging or comment**; carried on the fork's `main` instead |
 | clio-core: Windows shm fully committed against the paging file | [iowarp/clio-core#1061](https://github.com/iowarp/clio-core/issues/1061) | [#1063](https://github.com/iowarp/clio-core/pull/1063) |
 | clio-core: shm failures reported with `strerror(errno)` | [iowarp/clio-core#1062](https://github.com/iowarp/clio-core/issues/1062) | [#1063](https://github.com/iowarp/clio-core/pull/1063) |
 | clio-core: client aborts in ZeroMQ `epoll_ctl` with `EBADF` | [iowarp/clio-core#1064](https://github.com/iowarp/clio-core/issues/1064) | *open — not root-caused* |
 | clio-core: the runtime's client pool never releases a connection | [iowarp/clio-core#1065](https://github.com/iowarp/clio-core/issues/1065) | *open — needs a lifetime change first* |
 | HDF5: `H5Pget_driver_info()` pushes an error on a documented normal return | [HDFGroup/hdf5#6651](https://github.com/HDFGroup/hdf5/issues/6651) | [#6652](https://github.com/HDFGroup/hdf5/pull/6652) |
-| netCDF-C: Windows registers 204 of the 215 tests Linux and macOS run | *issues are disabled on `hyoklee/netcdf-c`; the statement is in the PR body* | [hyoklee/netcdf-c#1](https://github.com/hyoklee/netcdf-c/pull/1) |
+| netCDF-C: Windows registers 204 of the 215 tests Linux and macOS run | [hyoklee/netcdf-c#2](https://github.com/hyoklee/netcdf-c/issues/2) | [hyoklee/netcdf-c#1](https://github.com/hyoklee/netcdf-c/pull/1) (merged to the fork's main) and upstream [Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449) |
 
 Branches on the forks:
 [`hyoklee/netcdf-c:fix/nc-perf-msvc-portability`](https://github.com/hyoklee/netcdf-c/tree/fix/nc-perf-msvc-portability),
 [`hyoklee/netcdf-c:fix/windows-test-parity`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity),
+[`hyoklee/netcdf-c:fix/windows-test-parity-upstream`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity-upstream) (the same seven commits rebased onto Unidata `main`, for #3449),
 [`hyoklee/core:fix/win-shm-commit-charge`](https://github.com/hyoklee/core/tree/fix/win-shm-commit-charge),
 [`hyoklee/hdf5:fix/pget-driver-info-spurious-error`](https://github.com/hyoklee/hdf5/tree/fix/pget-driver-info-spurious-error).
 
