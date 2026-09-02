@@ -19,6 +19,15 @@ back 214 of 215 in all three variants — the *same* test failing in the baselin
 too, so not a CLIO defect. It is a line-ending mismatch in a test script, not an
 mmap bug.
 
+It is fixed, and [run #21](https://github.com/hyoklee/actions/actions/runs/33657246298)
+is **215 of 215 in all three variants** — the first fully green Windows run.
+
+A fourth round, at [Two more, from netCDF-C's own Windows CI](#two-more-from-netcdf-cs-own-windows-ci),
+steps outside this suite. netCDF-C's own `NetCDF-C CMake CI - Windows` job — a
+wider build, 235 tests — was failing two tests that the CLIO suite never
+registers. Neither reproduces on a developer Windows box, and in both cases
+what differs is a tool *around* the test rather than anything netCDF does.
+
 ## In one sentence
 
 Two defects account for 34 of the 35 rows, and neither is a CLIO correctness
@@ -711,6 +720,19 @@ Merged to the fork's `main` as
 which is the ref the workflow builds, so the next run picks it up with no
 workflow change.
 
+[Run #21](https://github.com/hyoklee/actions/actions/runs/33657246298) confirms
+it: **215 of 215 in all three variants**, the first fully green Windows run of
+this suite.
+
+| variant | tests | passed | failed | wall clock |
+| --- | ---: | ---: | ---: | ---: |
+| `baseline` | 215 | 215 | 0 | 2m01s |
+| `clio_vfd` | 215 | 215 | 0 | 2m59s |
+| `clio_vol` | 215 | 215 | 0 | 3m26s |
+
+The run was dispatched without `force`, so the `check` job's change detection
+had to notice netCDF-C `main` moving to `76c1fcad1` on its own. It did.
+
 ### Worth knowing
 
 * **Not an mmap defect.** The previous round's
@@ -727,6 +749,129 @@ workflow change.
   It passes today, so it stays out of the patch; recorded here in case its
   generator changes.
 
+## Two more, from netCDF-C's own Windows CI
+
+The CLIO suite is not the only Windows job in play. netCDF-C's own
+`NetCDF-C CMake CI - Windows` — a wider build, 235 tests, with NCZarr, DAP and
+the plugin machinery the CLIO suite leaves out — was failing two tests on the
+fork. Both are older than any of the work above: the run *before* the mmap PR
+failed on exactly the same two.
+
+Worth recording for one reason beyond the fixes themselves: **neither
+reproduces on a developer Windows box**, and in both cases the reason is the
+same shape — the machine, the compiler and the netCDF build are irrelevant, and
+what differs is a tool *around* the test.
+
+### 12. `unit_test_run_dfaltpluginpath` compares against a mangled expectation
+
+```
+** compare: /C/Users/runneradmin/tmp/hdf5/lib/plugin;/C/ProgramData/hdf5/lib/plugin
+         :: C;/Users/runneradmin/tmp/hdf5/lib/plugin;C;/ProgramData/hdf5/lib/plugin == no
+```
+
+Read the right-hand side. `C;` where `C:` belongs — a drive letter whose colon
+has become a path separator. The left-hand side, which is what the library
+actually returned, is correct. Only the *expectation* is broken.
+
+`unit_test/run_dfaltpluginpath.sh` opens with:
+
+```sh
+if test "x$FP_MSVC" = x && test "x$FP_ISMINGW" = x ; then
+FEATURE_PLUGIN_SEARCH_PATH=`echon "${FEATURE_PLUGIN_SEARCH_PATH}" | tr ':' ';'`
+fi
+```
+
+Normalising `:` to `;` is right for a Unix-shaped default and wrong on Windows,
+where the value already uses `;` and its only colons are drive letters. The
+guard meant to skip it there reads `FP_MSVC` — **a variable that does not
+exist**. `test_common.sh` exports `FP_ISMSVC` (`test_common.in:21`). So the
+guard is always true, `tr` always runs, and
+
+```
+C:/Users/x/tmp/hdf5/lib/plugin;C:/ProgramData/hdf5/lib/plugin
+```
+
+becomes the `C;/Users/...` above.
+
+Reproduced with `ncpathcvt` from a Windows build, feeding it the failing job's
+own values — the broken guard returns the CI text character for character, the
+fixed guard makes both sides equal.
+
+Three more names of the same family turned up and were **deliberately left
+alone**: `FP_MINGW` at `test_common.in:198` and `FP_MINGW`/`FP_MSYS` at `:210`,
+which only a MinGW or MSYS build could confirm, and `$ISMSVC`/`$ISMINGW` at
+`run_dfaltpluginpath.sh:27,47`, whose accidental effect is to compare in Unix
+form on Windows — which happens to be a correct comparison, because both sides
+go through `ncpathcvt -u`. Fixing what is not broken on a platform you cannot
+test is how the next failure gets written.
+
+### 13. `ncdump_test_unicode_directory`: MSYS rewrites the path before `ncgen` sees it
+
+```
+Creating Unicode String Directory 海
+*** Generating netcdf-3 binary file 海/tst_utf.nc...
+ncgen: Invalid argument
+	(ncgen/genbin.c:genbin_netcdf:61)
+```
+
+`genbin.c:61` is `nc_create()`. The obvious reading — that
+[defect 7](#7-ncgen-cannot-create-a-file-the-ansi-code-page-cannot-spell)'s UTF-8
+manifest had not taken — is wrong, and the log says so if you look one line
+further: `ncdump_test_unicode_path`, which puts the *same* character in the file
+name rather than a directory, **passed** in the same run. Under `set -e` that
+can only happen if the character reached `nc_create()` intact. The manifest
+works.
+
+Seven `ncgen` calls on the runner, one axis at a time, found the real shape:
+
+| path | result |
+| --- | --- |
+| `tst_probeA_海.nc` — unicode leaf, no separator | ok |
+| `probedir/tst_probeB.nc` — ASCII dir, forward slash | ok |
+| **`海/tst_probeC.nc` — unicode dir, forward slash** | **FAILED** |
+| `海\tst_probeD.nc` — same, backslash | ok |
+| `D:/a/…/海/tst_probeE.nc` — absolute | ok |
+| `./海/tst_probeF.nc` — `./` prefix | ok |
+| `probedir/tst_probeG_海.nc` — ASCII dir + unicode leaf | ok |
+
+Only one combination fails: relative, forward slash, non-ASCII first component.
+Dumping the raw argv bytes a native executable receives says why:
+
+```
+passed:   海/tst.nc
+received: 海C:/Users/runneradmin/micromamba/envs/CI/Library/tst.nc
+```
+
+Git-Bash translates POSIX paths in the argv of a native (non-MSYS) program.
+Handed a relative path whose first component is not ASCII, it mistakes the
+remainder for an *absolute* path and expands it against the MSYS root — here,
+micromamba's `Library` directory — leaving `海` stuck on the front. That is not
+a file name any OS accepts.
+
+Three facts put this upstream of netCDF, and the first is the one that settles
+it:
+
+* **The backslash spelling passes.** `parsepath()` in `libdispatch/dpathmgr.c`
+  rewrites every backslash to a forward slash as the first thing it does, so
+  netCDF cannot tell `海\x` from `海/x`. One works and one does not, so
+  whatever distinguishes them happened before `ncgen` started.
+* `MSYS2_ARG_CONV_EXCL='*'` makes the original spelling arrive with its bytes
+  intact and succeed.
+* Locale is not involved. `LC_ALL=en_US.UTF-8` and `C.UTF-8` both still mangle
+  it, and `locale charmap` already reported UTF-8. (This killed an attractive
+  hypothesis: `test_common.sh` sets `LC_ALL="en_US.utf8"`, the glibc spelling,
+  and it would have been satisfying to blame that. It is not the cause.)
+
+The fix is a leading `./`, which marks the argument unambiguously relative.
+`MSYS2_ARG_CONV_EXCL` was the alternative and is worse: per-invocation, and set
+broadly it disables the conversion `${srcdir}` depends on in an autotools build,
+where srcdir is a POSIX path a native `ncgen` cannot open — a failure
+reproducible locally, which is how it was ruled out rather than guessed at.
+
+**Why a developer box never sees it:** MSYS version. The runner is 3.6.10; the
+Git for Windows that passes is 3.3.6. Same code page, same manifest, same
+compiler — different `bash`.
+
 ## Issues and pull requests
 
 | defect | issue | pull request |
@@ -739,12 +884,16 @@ workflow change.
 | HDF5: `H5Pget_driver_info()` pushes an error on a documented normal return | [HDFGroup/hdf5#6651](https://github.com/HDFGroup/hdf5/issues/6651) | [#6652](https://github.com/HDFGroup/hdf5/pull/6652) |
 | netCDF-C: Windows registers 204 of the 215 tests Linux and macOS run | [hyoklee/netcdf-c#2](https://github.com/hyoklee/netcdf-c/issues/2) | [hyoklee/netcdf-c#1](https://github.com/hyoklee/netcdf-c/pull/1) (merged to the fork's main) and upstream [Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449) |
 | netCDF-C: `nc_test_run_mmap` diffs CRLF `ncdump` output against an LF reference | [hyoklee/netcdf-c#3](https://github.com/hyoklee/netcdf-c/issues/3) | [hyoklee/netcdf-c#4](https://github.com/hyoklee/netcdf-c/pull/4) (merged to the fork's main as `76c1fcad1`) |
+| netCDF-C: `run_dfaltpluginpath.sh` guards on `FP_MSVC`, which is never defined | [hyoklee/netcdf-c#5](https://github.com/hyoklee/netcdf-c/issues/5) | [hyoklee/netcdf-c#6](https://github.com/hyoklee/netcdf-c/pull/6) (merged to the fork's main as `e0c939c8c`) |
+| netCDF-C: MSYS rewrites a relative unicode directory in `ncgen`'s argv | [hyoklee/netcdf-c#7](https://github.com/hyoklee/netcdf-c/issues/7) | [hyoklee/netcdf-c#8](https://github.com/hyoklee/netcdf-c/pull/8) (merged to the fork's main as `43372b48c`) |
 
 Branches on the forks:
 [`hyoklee/netcdf-c:fix/nc-perf-msvc-portability`](https://github.com/hyoklee/netcdf-c/tree/fix/nc-perf-msvc-portability),
 [`hyoklee/netcdf-c:fix/windows-test-parity`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity),
 [`hyoklee/netcdf-c:fix/windows-test-parity-upstream`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity-upstream) (the same seven commits rebased onto Unidata `main`, for #3449),
 [`hyoklee/netcdf-c:fix/win-run-mmap-crlf`](https://github.com/hyoklee/netcdf-c/tree/fix/win-run-mmap-crlf),
+[`hyoklee/netcdf-c:fix/win-dfaltpluginpath-fp-ismsvc`](https://github.com/hyoklee/netcdf-c/tree/fix/win-dfaltpluginpath-fp-ismsvc),
+[`hyoklee/netcdf-c:fix/win-unicode-dir-msys-argconv`](https://github.com/hyoklee/netcdf-c/tree/fix/win-unicode-dir-msys-argconv),
 [`hyoklee/core:fix/win-shm-commit-charge`](https://github.com/hyoklee/core/tree/fix/win-shm-commit-charge),
 [`hyoklee/hdf5:fix/pget-driver-info-spurious-error`](https://github.com/hyoklee/hdf5/tree/fix/pget-driver-info-spurious-error).
 
