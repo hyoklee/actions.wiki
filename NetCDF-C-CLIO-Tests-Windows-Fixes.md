@@ -13,6 +13,12 @@ Eleven tests were never registered on Windows at all, so nothing in the ctest
 output said they were missing. They all run now, and the 215 test *names* match
 Linux exactly.
 
+A third round, at [The last failure: `nc_test_run_mmap`](#the-last-failure-nc_test_run_mmap),
+covers the single row that registering those eleven tests exposed. Run #20 came
+back 214 of 215 in all three variants — the *same* test failing in the baseline
+too, so not a CLIO defect. It is a line-ending mismatch in a test script, not an
+mmap bug.
+
 ## In one sentence
 
 Two defects account for 34 of the 35 rows, and neither is a CLIO correctness
@@ -604,6 +610,118 @@ one of the 13 is in `nc_perf/`: all eleven newly registered tests pass, and
 nothing outside `nc_perf` fails. That is the evidence behind
 [Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449).
 
+## The last failure: `nc_test_run_mmap`
+
+Registering the eleven missing tests raised the Windows count from 204 to 215 and
+brought one failure with it. [Run #20](https://github.com/hyoklee/actions/actions/runs/33551127389)
+is 214/215 in `baseline`, `clio_vfd` and `clio_vol` alike:
+
+| variant | tests | passed | failed |
+| --- | ---: | ---: | ---: |
+| `baseline` | 215 | 214 | 1 |
+| `clio_vfd` | 215 | 214 | 1 |
+| `clio_vol` | 215 | 214 | 1 |
+
+The same test in all three, including the stock stack. That alone settles the
+attribution: this is netCDF-C on Windows, and neither the CLIO VFD nor the VOL is
+implicated.
+
+### What the log actually says
+
+```
+*** Testing create: file=tst_mmap3.nc mode=NC_NETCDF3|NC_CLOBBER|NC_PERSIST|NC_MMAP
+*** testing diskless file with two growing record variables, with attributes added...ok.
+*** Tests successful!
+1,32c1,32
+< netcdf tst_mmap3 {
+< dimensions:
+< 	Time = UNLIMITED ; // (10 currently)
+...
+---
+> netcdf tst_mmap3 {
+> dimensions:
+> 	Time = UNLIMITED ; // (10 currently)
+...
+```
+
+Two things are worth reading closely. `tst_diskless3` prints **`*** Tests
+successful!`** before the diff runs — the mmap write path did its job. And the
+diff reports *all* 32 lines as changed while the two sides are, character for
+character, the same text. A whole-file diff of identical-looking content is
+almost always line endings.
+
+It is. `nc_test/run_mmap.sh` compares a file `ncdump` just wrote against a
+reference file that came out of the checkout:
+
+```sh
+${NCDUMP} $FILE3 >tst_diskless3_mmap_create.cdl
+diff ${srcdir}/ref_tst_diskless3_create.cdl tst_diskless3_mmap_create.cdl
+```
+
+`ncdump.exe` writes stdout in text mode, so the generated CDL is CRLF.
+`ref_tst_diskless3_create.cdl` is whatever Git produced: CRLF under
+`core.autocrlf=true`, LF under `false`. CI clones with `false`. Every line then
+differs by a trailing `\r`.
+
+That asymmetry is why this is invisible on a developer box. Git for Windows
+defaults `core.autocrlf` to `true`, so a local checkout hands the test CRLF on
+both sides and it passes. Nothing about the machine, the compiler or the HDF5
+stack differs — only how the reference file was checked out.
+
+### Reproducing it without CI
+
+Force the CI condition by stripping CR from the reference files and pointing
+`srcdir` at the copy:
+
+```
+mkdir /tmp/lfsrc && cp nc_test/*.cdl /tmp/lfsrc/
+for f in /tmp/lfsrc/*.cdl; do tr -d '\r' < "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done
+srcdir=/tmp/lfsrc bash nc_test/run_mmap.sh
+```
+
+That gives back the exact `1,32c1,32` from CI.
+
+### The fix
+
+`run_mmap.sh` is the only comparison in `nc_test/` that calls bare `diff`.
+`run_diskless.sh`, `run_diskless2.sh`, `run_inmemory.sh`, `test_byterange.sh` and
+every script in `ncdump/` already pass `-b -w`, for precisely this reason. Two
+lines bring `run_mmap.sh` into line with its neighbours:
+
+```diff
+-diff ${srcdir}/ref_tst_diskless3_create.cdl tst_diskless3_mmap_create.cdl
++diff -b -w ${srcdir}/ref_tst_diskless3_create.cdl tst_diskless3_mmap_create.cdl
+...
+-diff ${srcdir}/ref_tst_diskless3_open.cdl tst_diskless3_mmap_open.cdl
++diff -b -w ${srcdir}/ref_tst_diskless3_open.cdl tst_diskless3_mmap_open.cdl
+```
+
+Verified locally against both checkout styles, so the fix does not simply trade
+one line-ending assumption for the other:
+
+| reference CDL | before | after |
+| --- | --- | --- |
+| LF (CI, `autocrlf=false`) | fails, `1,32c1,32` | **passes** |
+| CRLF (dev box, `autocrlf=true`) | passes | **passes** |
+
+`ctest -R "nc_test_run_mmap|nc_test_run_diskless"` is 3/3.
+
+### Worth knowing
+
+* **Not an mmap defect.** The previous round's
+  [`libsrc: mmap support on Windows`](https://github.com/hyoklee/netcdf-c/commit/e43aabc2d)
+  commit is doing its job — this test only ever ran on Windows because of that
+  work, and the file it produces is correct. The failure is downstream of it, in
+  the comparison.
+* **`-b -w` does hide real whitespace changes.** In CDL that means whitespace
+  inside quoted attribute values. Every other netCDF-C test script has accepted
+  that trade for years; matching them is better than inventing a third
+  convention here.
+* **One latent case is left alone.** `unit_test/run_auxmisc.sh:26` has the same
+  shape — a `$srcdir` reference compared to generated output with bare `diff`.
+  It passes today, so it stays out of the patch; recorded here in case its
+  generator changes.
+
 ## Issues and pull requests
 
 | defect | issue | pull request |
@@ -615,11 +733,13 @@ nothing outside `nc_perf` fails. That is the evidence behind
 | clio-core: the runtime's client pool never releases a connection | [iowarp/clio-core#1065](https://github.com/iowarp/clio-core/issues/1065) | *open — needs a lifetime change first* |
 | HDF5: `H5Pget_driver_info()` pushes an error on a documented normal return | [HDFGroup/hdf5#6651](https://github.com/HDFGroup/hdf5/issues/6651) | [#6652](https://github.com/HDFGroup/hdf5/pull/6652) |
 | netCDF-C: Windows registers 204 of the 215 tests Linux and macOS run | [hyoklee/netcdf-c#2](https://github.com/hyoklee/netcdf-c/issues/2) | [hyoklee/netcdf-c#1](https://github.com/hyoklee/netcdf-c/pull/1) (merged to the fork's main) and upstream [Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449) |
+| netCDF-C: `nc_test_run_mmap` diffs CRLF `ncdump` output against an LF reference | [hyoklee/netcdf-c#3](https://github.com/hyoklee/netcdf-c/issues/3) | [hyoklee/netcdf-c#4](https://github.com/hyoklee/netcdf-c/pull/4) |
 
 Branches on the forks:
 [`hyoklee/netcdf-c:fix/nc-perf-msvc-portability`](https://github.com/hyoklee/netcdf-c/tree/fix/nc-perf-msvc-portability),
 [`hyoklee/netcdf-c:fix/windows-test-parity`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity),
 [`hyoklee/netcdf-c:fix/windows-test-parity-upstream`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity-upstream) (the same seven commits rebased onto Unidata `main`, for #3449),
+[`hyoklee/netcdf-c:fix/win-run-mmap-crlf`](https://github.com/hyoklee/netcdf-c/tree/fix/win-run-mmap-crlf),
 [`hyoklee/core:fix/win-shm-commit-charge`](https://github.com/hyoklee/core/tree/fix/win-shm-commit-charge),
 [`hyoklee/hdf5:fix/pget-driver-info-spurious-error`](https://github.com/hyoklee/hdf5/tree/fix/pget-driver-info-spurious-error).
 
