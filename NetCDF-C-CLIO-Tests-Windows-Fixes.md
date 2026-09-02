@@ -27,6 +27,7 @@ steps outside this suite. netCDF-C's own `NetCDF-C CMake CI - Windows` job — a
 wider build, 235 tests — was failing two tests that the CLIO suite never
 registers. Neither reproduces on a developer Windows box, and in both cases
 what differs is a tool *around* the test rather than anything netCDF does.
+Both are fixed and merged, and that job is now **235 of 235**.
 
 ## In one sentence
 
@@ -871,6 +872,27 @@ reproducible locally, which is how it was ruled out rather than guessed at.
 **Why a developer box never sees it:** MSYS version. The runner is 3.6.10; the
 Git for Windows that passes is 3.3.6. Same code page, same manifest, same
 compiler — different `bash`.
+
+### Both confirmed
+
+Each fix was first verified on its own branch, which left the job red either
+way — the two live in different files and neither PR carried the other. With
+both merged, [run 33661856347](https://github.com/hyoklee/netcdf-c/actions/runs/33661856347)
+on `main` is **235 of 235**:
+
+```
+ 39/235 Test  #40: ncdump_test_unicode_directory ..... Passed  0.74 sec
+200/235 Test #207: unit_test_run_dfaltpluginpath ..... Passed  0.61 sec
+234/235 Test  #68: nc_test_run_mmap ................. Passed  0.74 sec
+100% tests passed out of 235
+```
+
+`nc_test_run_mmap` passing here is worth noting separately: this is a wider
+build than the CLIO suite, so [the CRLF fix](#the-last-failure-nc_test_run_mmap)
+is confirmed in a second, independent configuration.
+
+Both Windows jobs are now green — this one at 235/235, the CLIO suite at
+215/215.
 
 ## Issues and pull requests
 
