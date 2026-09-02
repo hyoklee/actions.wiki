@@ -706,6 +706,11 @@ one line-ending assumption for the other:
 
 `ctest -R "nc_test_run_mmap|nc_test_run_diskless"` is 3/3.
 
+Merged to the fork's `main` as
+[`76c1fcad1`](https://github.com/hyoklee/netcdf-c/commit/76c1fcad120ac1f74554ec0f5d19debafd62bed6),
+which is the ref the workflow builds, so the next run picks it up with no
+workflow change.
+
 ### Worth knowing
 
 * **Not an mmap defect.** The previous round's
@@ -733,7 +738,7 @@ one line-ending assumption for the other:
 | clio-core: the runtime's client pool never releases a connection | [iowarp/clio-core#1065](https://github.com/iowarp/clio-core/issues/1065) | *open — needs a lifetime change first* |
 | HDF5: `H5Pget_driver_info()` pushes an error on a documented normal return | [HDFGroup/hdf5#6651](https://github.com/HDFGroup/hdf5/issues/6651) | [#6652](https://github.com/HDFGroup/hdf5/pull/6652) |
 | netCDF-C: Windows registers 204 of the 215 tests Linux and macOS run | [hyoklee/netcdf-c#2](https://github.com/hyoklee/netcdf-c/issues/2) | [hyoklee/netcdf-c#1](https://github.com/hyoklee/netcdf-c/pull/1) (merged to the fork's main) and upstream [Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449) |
-| netCDF-C: `nc_test_run_mmap` diffs CRLF `ncdump` output against an LF reference | [hyoklee/netcdf-c#3](https://github.com/hyoklee/netcdf-c/issues/3) | [hyoklee/netcdf-c#4](https://github.com/hyoklee/netcdf-c/pull/4) |
+| netCDF-C: `nc_test_run_mmap` diffs CRLF `ncdump` output against an LF reference | [hyoklee/netcdf-c#3](https://github.com/hyoklee/netcdf-c/issues/3) | [hyoklee/netcdf-c#4](https://github.com/hyoklee/netcdf-c/pull/4) (merged to the fork's main as `76c1fcad1`) |
 
 Branches on the forks:
 [`hyoklee/netcdf-c:fix/nc-perf-msvc-portability`](https://github.com/hyoklee/netcdf-c/tree/fix/nc-perf-msvc-portability),
