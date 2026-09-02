@@ -620,6 +620,13 @@ one of the 13 is in `nc_perf/`: all eleven newly registered tests pass, and
 nothing outside `nc_perf` fails. That is the evidence behind
 [Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449).
 
+**#3449 was closed by WardF on 2026-09-01**, without a comment or a review —
+the same way [#3446](https://github.com/Unidata/netcdf-c/pull/3446) was closed
+the day before. Nothing upstream carries any of this. The branch is still
+maintained and now carries all ten commits, the three later fixes included, so
+it is ready if the PR is ever reopened; a closed PR does not pick up pushes, so
+#3449 itself still displays only the original seven.
+
 ## The last failure: `nc_test_run_mmap`
 
 Registering the eleven missing tests raised the Windows count from 204 to 215 and
@@ -904,7 +911,7 @@ Both Windows jobs are now green — this one at 235/235, the CLIO suite at
 | clio-core: client aborts in ZeroMQ `epoll_ctl` with `EBADF` | [iowarp/clio-core#1064](https://github.com/iowarp/clio-core/issues/1064) | *open — not root-caused* |
 | clio-core: the runtime's client pool never releases a connection | [iowarp/clio-core#1065](https://github.com/iowarp/clio-core/issues/1065) | *open — needs a lifetime change first* |
 | HDF5: `H5Pget_driver_info()` pushes an error on a documented normal return | [HDFGroup/hdf5#6651](https://github.com/HDFGroup/hdf5/issues/6651) | [#6652](https://github.com/HDFGroup/hdf5/pull/6652) |
-| netCDF-C: Windows registers 204 of the 215 tests Linux and macOS run | [hyoklee/netcdf-c#2](https://github.com/hyoklee/netcdf-c/issues/2) | [hyoklee/netcdf-c#1](https://github.com/hyoklee/netcdf-c/pull/1) (merged to the fork's main) and upstream [Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449) |
+| netCDF-C: Windows registers 204 of the 215 tests Linux and macOS run | [hyoklee/netcdf-c#2](https://github.com/hyoklee/netcdf-c/issues/2) | [hyoklee/netcdf-c#1](https://github.com/hyoklee/netcdf-c/pull/1) (merged to the fork's main) and upstream [Unidata/netcdf-c#3449](https://github.com/Unidata/netcdf-c/pull/3449) — **closed 2026-09-01 by WardF without merging or comment** |
 | netCDF-C: `nc_test_run_mmap` diffs CRLF `ncdump` output against an LF reference | [hyoklee/netcdf-c#3](https://github.com/hyoklee/netcdf-c/issues/3) | [hyoklee/netcdf-c#4](https://github.com/hyoklee/netcdf-c/pull/4) (merged to the fork's main as `76c1fcad1`) |
 | netCDF-C: `run_dfaltpluginpath.sh` guards on `FP_MSVC`, which is never defined | [hyoklee/netcdf-c#5](https://github.com/hyoklee/netcdf-c/issues/5) | [hyoklee/netcdf-c#6](https://github.com/hyoklee/netcdf-c/pull/6) (merged to the fork's main as `e0c939c8c`) |
 | netCDF-C: MSYS rewrites a relative unicode directory in `ncgen`'s argv | [hyoklee/netcdf-c#7](https://github.com/hyoklee/netcdf-c/issues/7) | [hyoklee/netcdf-c#8](https://github.com/hyoklee/netcdf-c/pull/8) (merged to the fork's main as `43372b48c`) |
@@ -912,7 +919,7 @@ Both Windows jobs are now green — this one at 235/235, the CLIO suite at
 Branches on the forks:
 [`hyoklee/netcdf-c:fix/nc-perf-msvc-portability`](https://github.com/hyoklee/netcdf-c/tree/fix/nc-perf-msvc-portability),
 [`hyoklee/netcdf-c:fix/windows-test-parity`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity),
-[`hyoklee/netcdf-c:fix/windows-test-parity-upstream`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity-upstream) (the same seven commits rebased onto Unidata `main`, for #3449),
+[`hyoklee/netcdf-c:fix/windows-test-parity-upstream`](https://github.com/hyoklee/netcdf-c/tree/fix/windows-test-parity-upstream) (the ten commits rebased onto Unidata `main`, for #3449; kept current even though the PR is closed),
 [`hyoklee/netcdf-c:fix/win-run-mmap-crlf`](https://github.com/hyoklee/netcdf-c/tree/fix/win-run-mmap-crlf),
 [`hyoklee/netcdf-c:fix/win-dfaltpluginpath-fp-ismsvc`](https://github.com/hyoklee/netcdf-c/tree/fix/win-dfaltpluginpath-fp-ismsvc),
 [`hyoklee/netcdf-c:fix/win-unicode-dir-msys-argconv`](https://github.com/hyoklee/netcdf-c/tree/fix/win-unicode-dir-msys-argconv),
