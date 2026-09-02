@@ -627,6 +627,14 @@ maintained and now carries all ten commits, the three later fixes included, so
 it is ready if the PR is ever reopened; a closed PR does not pick up pushes, so
 #3449 itself still displays only the original seven.
 
+The updated branch was then run through netCDF-C's own
+`NetCDF-C CMake CI - Windows`, [run 33664301453](https://github.com/hyoklee/netcdf-c/actions/runs/33664301453):
+**235 of 235**, with `ncdump_test_unicode_directory`,
+`unit_test_run_dfaltpluginpath` and `nc_test_run_mmap` all passing. That is the
+ten commits sitting on **upstream** `main`, not on the fork, so the three
+test-harness fixes are green against a tree with none of the fork's other
+patches in it.
+
 ## The last failure: `nc_test_run_mmap`
 
 Registering the eleven missing tests raised the Windows count from 204 to 215 and
