@@ -5,6 +5,14 @@ fail under CLIO" on [NetCDF-C CLIO Tests — macOS](NetCDF-C-CLIO-Tests-macOS),
 reproduced and fixed locally on an Intel Mac (macOS 12.7.6, 4 cores) against the
 same three trees `.github/workflows/nc4-clio-test-mac.yml` builds.
 
+A second round, at [Round two: the write side of the same defect](#round-two-the-write-side-of-the-same-defect),
+covers two later rows -- `nc_perf_tst_attsperf` and `nc_perf_tst_files3` under
+`clio_vfd`. Same defect class, opposite side of the tier: the write path pays a
+blocking round trip per HDF5 write callback to populate a cache that reads never
+consult unless `CLIO_VFD_READ_TIER` is set, which this harness never sets. Those
+two were diagnosed from CI alone, not on a Mac, and the section is as much about
+how nearly the run-to-run noise misled the diagnosis.
+
 ## In one sentence
 
 Not one of the five is a hang or a wrong answer. Every one is the same
@@ -158,7 +166,8 @@ nothing else changes. Writable opens are unaffected.
 | --- | --- | --- | --- |
 | VOL: a blocking round trip per hyperslab transfer | [iowarp/clio-core#1054](https://github.com/iowarp/clio-core/issues/1054) | [#1057](https://github.com/iowarp/clio-core/pull/1057) | **merged** 2026-08-29 |
 | VOL: tag + coherence stamp resolved in every `H5Fopen` | [iowarp/clio-core#1055](https://github.com/iowarp/clio-core/issues/1055) | [#1057](https://github.com/iowarp/clio-core/pull/1057) | **merged** 2026-08-29 |
-| VFD: cache handle attached to read-only opens | [iowarp/clio-core#1056](https://github.com/iowarp/clio-core/issues/1056) | [#1058](https://github.com/iowarp/clio-core/pull/1058) | open |
+| VFD: cache handle attached to read-only opens | [iowarp/clio-core#1056](https://github.com/iowarp/clio-core/issues/1056) | [#1058](https://github.com/iowarp/clio-core/pull/1058) | **merged** 2026-09-02 |
+| VFD: every write populates a tier reads never consult | [iowarp/clio-core#1074](https://github.com/iowarp/clio-core/issues/1074) | *open -- admission policy, see [round two](#round-two-the-write-side-of-the-same-defect)* | open |
 
 ### Where that leaves the matrix
 
@@ -271,6 +280,101 @@ they link. The published macOS baseline is 215/215, so the `iowarp` env evidentl
 does not ship a competing `hdf5.h` today; if it ever does, the failure will
 present as a large block of aborting baseline tests rather than as a
 configuration problem.
+
+## Round two: the write side of the same defect
+
+Runs 15 through 18 put two new rows under `clio_vfd`, both timeouts at the
+1200 s cap: `nc_perf_tst_attsperf` and `nc_perf_tst_files3`. They are the same
+*kind* of defect as the three above — a per-operation blocking round trip — but
+on the write path, and the diagnosis took a detour worth recording.
+
+### The trap: three runs that disagree with each other
+
+| test (`clio_vfd`) | run 15 | run 16 | run 17 | run 18 | baseline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nc_perf_tst_files3` | 781.7 | 1187.2 | **1200 ✗** | **1200 ✗** | 32.9 |
+| `nc_perf_tst_attsperf` | 461.9 | 1123.6 | **1200 ✗** | 1053 ✓ | 38.0 |
+| `nctest` | 31.7 | — | 119.8 | 31.8 | 0.3 |
+| `nc_test4_tst_dims` | 69.4 | 10.9 | 10.3 | 102.9 | 0.07 |
+
+Whole-variant totals move the same way: sum of test seconds 4432 → 6820 → 7979
+→ 8243 for `clio_vfd`, while `clio_vol` sits flat at 3337/3655/3522/3484 and the
+baseline creeps 312 → 410.
+
+None of that drift is attributable to code. Between those runs clio-core changed
+by two CI-only commits, HDF5 by a Dependabot Actions bump, and netCDF-C by
+Windows-only work; the runner image was byte-identical (`macos-26-arm64`
+20260728.0273.1) and the driver script had not been touched since before run 15.
+`nc_test4_tst_dims` swinging 10 s → 103 s between runs 17 and 18 is the clearest
+tell: **single-run comparisons on this variant are worthless.**
+
+It would have been easy — and wrong — to read run 17 as a regression introduced
+by whatever landed most recently.
+
+### What actually costs the time
+
+The macOS job had no `--ctest-include`, though the Windows job grew one on
+`6a6c2b65` for exactly this purpose, so a single test's cost could not be read
+out of a 215-test `-j4` total. Adding it, and then a `--vfd-config` knob to
+separate the driver's own write-through from the CTE tier populate layered on
+top, gives the whole answer in two rows:
+
+| test | baseline | `clio_vfd` `cache=0` | `clio_vfd` `cache=1` |
+| --- | ---: | ---: | ---: |
+| `nc_perf_tst_files3` | 13.8 s | **12.9 s** | **223.0 s** |
+| `nc_perf_tst_attsperf` | 10.8 s | **10.8 s** | **705.4 s** |
+
+With the tier off the driver is at baseline parity. Every bit of the 16× and 65×
+is the tier — and `tst_files3` takes 223 s standalone, not 1200. It only fails
+because `-j4` inflates it past the cap: baseline inflates 2.4× from standalone to
+full suite, `clio_vfd` more than 5.4×, since all four test processes serialise
+through the one `clio_run`. That contention is the whole explanation for the
+run-to-run instability above, and for why `tst_attsperf` — the *worse* test per
+operation, at 65× — is the one that passed in run 18.
+
+### The asymmetry
+
+`H5FD__clio_do_write` write-throughs to the native file, then populates the tier:
+
+```cpp
+if (H5FD__clio_cache_live(file->fd)) {
+  if (CLIO_CFS_CLIENT->PwriteFd(file->fd, buf, size, (off_t)addr) < 0) {
+```
+
+One blocking IPC round trip per HDF5 write callback, unbatched, no size floor.
+HDF5 metadata writes are frequently a few bytes.
+
+The two sides of the tier are not gated alike:
+
+* the **read** path checks `H5FD__clio_read_tier_on()` — opt-in, and off unless
+  `CLIO_VFD_READ_TIER` is set;
+* the **write** populate checks only `H5FD__clio_cache_live(file->fd)`.
+
+This harness never sets `CLIO_VFD_READ_TIER`. So every run of this suite pays a
+round trip per write to fill a cache no read in the process will ever consult.
+
+That also explains why [#1058](https://github.com/iowarp/clio-core/pull/1058)
+did nothing for these two while moving the read-heavy tests sharply
+(`nctest` 119.8 s → 31.8 s): #1058 stops the handle attaching on *read-only*
+opens, and these are writers.
+
+Reported as [iowarp/clio-core#1074](https://github.com/iowarp/clio-core/issues/1074)
+rather than patched. Gating the populate on the read gate is the direct parallel
+to #1058 and would restore parity, but whether the tier must stay durable for
+other processes that *do* set `CLIO_VFD_READ_TIER` is an admission-policy call
+for that runtime — the same line drawn for the VOL's missing size floor in
+[#1054](https://github.com/iowarp/clio-core/issues/1054).
+
+### Harness changes this needed
+
+Both in `hyoklee/actions`, both defaulting to today's behaviour, and both
+non-publishing so a filtered or reconfigured run cannot overwrite the wiki with
+totals that are not comparable:
+
+| commit | what |
+| --- | --- |
+| [`1cb1ff49`](https://github.com/hyoklee/actions/commit/1cb1ff49) | `ctest_include` on the macOS job, matching the Windows one |
+| [`3ce04960`](https://github.com/hyoklee/actions/commit/3ce04960) | `--vfd-config` / `vfd_config`, to set `HDF5_DRIVER_CONFIG` for `clio_vfd` |
 
 ## What was *not* wrong
 
