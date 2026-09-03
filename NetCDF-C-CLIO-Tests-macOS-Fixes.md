@@ -13,6 +13,10 @@ consult unless `CLIO_VFD_READ_TIER` is set, which this harness never sets. Those
 two were diagnosed from CI alone, not on a Mac, and the section is as much about
 how nearly the run-to-run noise misled the diagnosis.
 
+The fix -- one condition, merged as iowarp/clio-core#1075 -- clears both, at
+the cost of a residual on the write-heavy test that is recorded rather than
+papered over.
+
 ## In one sentence
 
 Not one of the five is a hang or a wrong answer. Every one is the same
@@ -167,7 +171,7 @@ nothing else changes. Writable opens are unaffected.
 | VOL: a blocking round trip per hyperslab transfer | [iowarp/clio-core#1054](https://github.com/iowarp/clio-core/issues/1054) | [#1057](https://github.com/iowarp/clio-core/pull/1057) | **merged** 2026-08-29 |
 | VOL: tag + coherence stamp resolved in every `H5Fopen` | [iowarp/clio-core#1055](https://github.com/iowarp/clio-core/issues/1055) | [#1057](https://github.com/iowarp/clio-core/pull/1057) | **merged** 2026-08-29 |
 | VFD: cache handle attached to read-only opens | [iowarp/clio-core#1056](https://github.com/iowarp/clio-core/issues/1056) | [#1058](https://github.com/iowarp/clio-core/pull/1058) | **merged** 2026-09-02 |
-| VFD: every write populates a tier reads never consult | [iowarp/clio-core#1074](https://github.com/iowarp/clio-core/issues/1074) | *open -- admission policy, see [round two](#round-two-the-write-side-of-the-same-defect)* | open |
+| VFD: every write populates a tier reads never consult | [iowarp/clio-core#1074](https://github.com/iowarp/clio-core/issues/1074) | [#1075](https://github.com/iowarp/clio-core/pull/1075) | **merged to fork dev** 2026-09-03 |
 
 ### Where that leaves the matrix
 
@@ -358,16 +362,49 @@ did nothing for these two while moving the read-heavy tests sharply
 (`nctest` 119.8 s → 31.8 s): #1058 stops the handle attaching on *read-only*
 opens, and these are writers.
 
-Reported as [iowarp/clio-core#1074](https://github.com/iowarp/clio-core/issues/1074)
-rather than patched. Gating the populate on the read gate is the direct parallel
-to #1058 and would restore parity, but whether the tier must stay durable for
-other processes that *do* set `CLIO_VFD_READ_TIER` is an admission-policy call
-for that runtime — the same line drawn for the VOL's missing size floor in
-[#1054](https://github.com/iowarp/clio-core/issues/1054).
+Reported as [iowarp/clio-core#1074](https://github.com/iowarp/clio-core/issues/1074),
+then patched: [iowarp/clio-core#1075](https://github.com/iowarp/clio-core/pull/1075)
+gates the write populate on the same read gate as every other tier call site --
+one condition, `&& H5FD__clio_read_tier_on()`. Verified two ways before it was
+merged. clio-core's own `ci-vfd` suite passes 4/4 on the branch, including the
+`H5Fdelete` test that asserts the CTE tag exists after a write -- that tag comes
+from `OpenFd`, independent of the populate this patch removes, so nothing about
+tier bookkeeping broke. And the full netCDF-C CLIO suite, the one that found
+this, run at `-j4` against the patched branch:
+
+| variant | before | patched |
+| --- | --- | --- |
+| `baseline` | 215/215 · 423s | 215/215 · 423s |
+| `clio_vfd` | 213/215 (2 timeouts) · ~8000s | **215/215 · 1431s** |
+| `clio_vol` | 215/215 | 215/215 · 3507s |
+
+Isolated (`ctest -j1`, one test at a time), the two individual numbers tell a
+more honest story than the pass/fail line does:
+
+| test | native baseline | before (`cache=1`) | patched | tier fully off (`cache=0`) |
+| --- | ---: | ---: | ---: | ---: |
+| `nc_perf_tst_attsperf` | 13.9 s | 705.4 s | **36.6 s** | 10.8 s |
+| `nc_perf_tst_files3` | 15.4 s | 223.0 s | **181.7 s** | 12.9 s |
+
+`attsperf` recovers almost fully -- 19×. `files3` only 1.2×, and the `cache=0`
+column shows there is still room: something on that test's path costs the tier
+beyond the write populate, most likely `OpenFd`/`CloseFd`/`FtruncateFd` across
+its ~600 create/write/close cycles, none of which this patch touches and none
+of which can be gated the same way -- clio-core's own test 14 depends on
+`OpenFd` creating the tag unconditionally. Left as further work rather than
+folded into this patch or claimed as solved; the suite passes today because
+181.7 s standalone still clears the 1200 s cap even under `-j4` contention, not
+because the residual cost is gone.
+
+Merged to `hyoklee/core:dev` as
+[`4b85a2bf`](https://github.com/hyoklee/core/commit/4b85a2bff30a066bd52f0672820455e8d0fb3e9c),
+which is the ref this suite's `clio_ref` default resolves to, so the next
+scheduled run picks it up with no workflow change. Not yet merged upstream at
+[iowarp/clio-core#1075](https://github.com/iowarp/clio-core/pull/1075).
 
 ### Harness changes this needed
 
-Both in `hyoklee/actions`, both defaulting to today's behaviour, and both
+Three, all in `hyoklee/actions`, all defaulting to today's behaviour, and all
 non-publishing so a filtered or reconfigured run cannot overwrite the wiki with
 totals that are not comparable:
 
@@ -375,6 +412,7 @@ totals that are not comparable:
 | --- | --- |
 | [`1cb1ff49`](https://github.com/hyoklee/actions/commit/1cb1ff49) | `ctest_include` on the macOS job, matching the Windows one |
 | [`3ce04960`](https://github.com/hyoklee/actions/commit/3ce04960) | `--vfd-config` / `vfd_config`, to set `HDF5_DRIVER_CONFIG` for `clio_vfd` |
+| [`47dbd773`](https://github.com/hyoklee/actions/commit/47dbd773) | `clio_ref`, to test a candidate clio-core branch before it merges |
 
 ## What was *not* wrong
 
