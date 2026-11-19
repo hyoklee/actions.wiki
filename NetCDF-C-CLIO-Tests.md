@@ -11,7 +11,7 @@ run yet says so rather than borrowing another platform's numbers.
 | platform | last run | baseline | clio_vfd | clio_vol | report |
 | --- | --- | --- | --- | --- | --- |
 | Linux (ubuntu-latest) | 2026-11-19 21:20 UTC · run [97](https://github.com/hyoklee/actions/actions/runs/44615834608) | :white_check_mark: 215/215 passed | :white_check_mark: 215/215 passed | :white_check_mark: 215/215 passed | [details](NetCDF-C-CLIO-Tests-Linux) | <!-- row:linux -->
-| macOS (macos-latest) | 2026-11-18 22:45 UTC · run [101](https://github.com/hyoklee/actions/actions/runs/44411891463) | :white_check_mark: 215/215 passed | :white_check_mark: 215/215 passed | :white_check_mark: 215/215 passed | [details](NetCDF-C-CLIO-Tests-macOS) | <!-- row:macos -->
+| macOS (macos-latest) | 2026-11-19 22:48 UTC · run [102](https://github.com/hyoklee/actions/actions/runs/44629858841) | :white_check_mark: 215/215 passed | :white_check_mark: 215/215 passed | :white_check_mark: 215/215 passed | [details](NetCDF-C-CLIO-Tests-macOS) | <!-- row:macos -->
 | Windows (windows-latest) | 2026-11-18 23:46 UTC · run [99](https://github.com/hyoklee/actions/actions/runs/44418962702) | :white_check_mark: 215/215 passed | :white_check_mark: 215/215 passed | :white_check_mark: 215/215 passed | [details](NetCDF-C-CLIO-Tests-Windows) | <!-- row:windows -->
 
 Workflows: [`nc4-clio-test.yml`](https://github.com/hyoklee/actions/blob/main/.github/workflows/nc4-clio-test.yml),
