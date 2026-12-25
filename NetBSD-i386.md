@@ -110,7 +110,12 @@ interfaces to `ssize_t` functions (`H5Eget_msg`, `H5Rget_obj_name`) already do.
 * PR: [hyoklee/hdf5#393](https://github.com/hyoklee/hdf5/pull/393), merged to
   `develop` as `90a6f311a74`
 
-This has not been reported to HDFGroup/hdf5.
+Upstream has the same bug. It came in with
+[HDFGroup/hdf5#6327](https://github.com/HDFGroup/hdf5/pull/6327) (merged
+2026-03-30), which replaced the C wrapper `h5dsget_label_c` with a direct
+`BIND(C)` call. Reported as
+[HDFGroup/hdf5#7050](https://github.com/HDFGroup/hdf5/issues/7050) with the
+fix as a suggestion; no PR was opened upstream.
 
 ## Notes
 
