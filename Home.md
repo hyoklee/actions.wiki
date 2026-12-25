@@ -4,6 +4,13 @@ Welcome!
 
   You can't compile it. Disk space is not enough.
 
+# NetBSD i386
+
+[HDF5 on NetBSD i386](NetBSD-i386) — setup of the `i386_nbsd.yml` workflow
+(cross-platform-actions v1.9.0, NetBSD 11.1, pkgsrc gcc12/gfortran, zlib and
+szip), and the two Fortran failures it found: a `REAL(16)` failure from mixing
+the base `cc` with pkgsrc gfortran, and a 32-bit bug in `h5dsget_label_f`.
+
 # FAQ
 
 * `container:` works only on Linux.
